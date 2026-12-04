@@ -63,8 +63,8 @@ COPY package*.json ./
 # Install all dependencies (including dev dependencies for build)
 RUN npm ci && npm cache clean --force
 
-# Install Playwright and its dependencies
-RUN npx playwright install --with-deps
+# Chromium only — Firefox/WebKit CDN often 400s and Meet path uses Chrome CDP sidecar anyway
+RUN npx playwright install --with-deps chromium
 
 # Copy source code
 COPY . .
@@ -97,8 +97,7 @@ RUN mkdir -p /home/nodejs/.config/pulse \
 # Switch to non-root user
 USER nodejs
 
-# Install Playwright and its dependencies
-RUN npx playwright install
+RUN npx playwright install chromium
 
 # Expose the port your app runs on
 EXPOSE 3000
