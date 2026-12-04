@@ -287,10 +287,11 @@ export class GoogleMeetBot extends MeetBotBase {
         await dismissDeviceMissingDialogIfPresent();
         await clickContinueAsGuestIfPresent();
         const nameReady = await this.page.locator(nameInputSelector).first().isVisible({ timeout: 5000 }).catch(() => false);
+        let signedInJoinClicked = false;
         if (!nameReady) {
           this._logger.info('Name field missing — likely signed-in Google profile, clicking Join...');
-          const clicked = await clickJoinButtonIfPresent();
-          if (!clicked) {
+          signedInJoinClicked = await clickJoinButtonIfPresent();
+          if (!signedInJoinClicked) {
             await retryActionWithWait(
               'Waiting for the input field',
               async () => await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 }),
@@ -303,10 +304,6 @@ export class GoogleMeetBot extends MeetBotBase {
             );
             this._logger.info('Filling the input field with the name...');
             await this.page.locator(nameInputSelector).first().fill(displayName);
-          } else {
-            // Signed-in join clicked; skip name+join retry block below by jumping via flag
-            joinedMeeting = true;
-            break;
           }
         } else {
           await retryActionWithWait(
@@ -322,84 +319,86 @@ export class GoogleMeetBot extends MeetBotBase {
           this._logger.info('Filling the input field with the name...');
           await this.page.locator(nameInputSelector).first().fill(displayName);
         }
-        
-        await retryActionWithWait(
-          'Clicking the "Ask to join" button',
-          async () => {
-            // Using the Order of most probable detection
-            const possibleTexts = [
-              'Ask to join',
-              'Join now',
-              'Join anyway',
-              'Присоединиться',
-              'Continue as guest',
-              'Teilnahme erbitten',
-              'Jetzt teilnehmen',
-              'Trotzdem teilnehmen',
-              'Als Gast fortfahren',
-            ];
 
-            let buttonClicked = false;
+        if (!signedInJoinClicked) {
+          await retryActionWithWait(
+            'Clicking the "Ask to join" button',
+            async () => {
+              // Using the Order of most probable detection
+              const possibleTexts = [
+                'Ask to join',
+                'Join now',
+                'Join anyway',
+                'Присоединиться',
+                'Continue as guest',
+                'Teilnahme erbitten',
+                'Jetzt teilnehmen',
+                'Trotzdem teilnehmen',
+                'Als Gast fortfahren',
+              ];
 
-            for (const text of possibleTexts) {
-              try {
-                const clickedByDomText = await this.page.evaluate((buttonText) => {
-                  const buttons = Array.from(document.querySelectorAll('button'));
-                  const button = buttons.find((element) => {
-                    const rect = element.getBoundingClientRect();
-                    const visible = rect.width > 0 && rect.height > 0;
-                    const aria = (element.getAttribute('aria-label') || '').toLowerCase();
-                    const label = (element.innerText || '').toLowerCase();
-                    const needle = buttonText.toLowerCase();
-                    return visible &&
-                      !element.disabled &&
-                      (label.includes(needle) || aria.includes(needle));
-                  });
+              let buttonClicked = false;
 
-                  if (!button) {
-                    return false;
+              for (const text of possibleTexts) {
+                try {
+                  const clickedByDomText = await this.page.evaluate((buttonText) => {
+                    const buttons = Array.from(document.querySelectorAll('button'));
+                    const button = buttons.find((element) => {
+                      const rect = element.getBoundingClientRect();
+                      const visible = rect.width > 0 && rect.height > 0;
+                      const aria = (element.getAttribute('aria-label') || '').toLowerCase();
+                      const label = (element.innerText || '').toLowerCase();
+                      const needle = buttonText.toLowerCase();
+                      return visible &&
+                        !element.disabled &&
+                        (label.includes(needle) || aria.includes(needle));
+                    });
+
+                    if (!button) {
+                      return false;
+                    }
+
+                    button.click();
+                    return true;
+                  }, text);
+
+                  if (clickedByDomText) {
+                    buttonClicked = true;
+                    this._logger.info(`Success clicked using "${text}" action...`, {
+                      joinRequestAttempt,
+                      maxJoinRequestAttempts
+                    });
+                    break;
                   }
 
-                  button.click();
-                  return true;
-                }, text);
-
-                if (clickedByDomText) {
-                  buttonClicked = true;
-                  this._logger.info(`Success clicked using "${text}" action...`, {
-                    joinRequestAttempt,
-                    maxJoinRequestAttempts
-                  });
-                  break;
+                  const button = this.page.locator('button', { hasText: new RegExp(text, 'i') }).first();
+                  if (await button.isVisible({ timeout: 3000 }).catch(() => false) && await button.isEnabled({ timeout: 3000 }).catch(() => false)) {
+                    await button.click({ timeout: 5000 });
+                    buttonClicked = true;
+                    this._logger.info(`Success clicked using "${text}" action...`, {
+                      joinRequestAttempt,
+                      maxJoinRequestAttempts
+                    });
+                    break;
+                  }
+                } catch(err) {
+                  this._logger.warn(`Unable to click using "${text}" action...`);
                 }
-
-                const button = this.page.locator('button', { hasText: new RegExp(text, 'i') }).first();
-                if (await button.isVisible({ timeout: 3000 }).catch(() => false) && await button.isEnabled({ timeout: 3000 }).catch(() => false)) {
-                  await button.click({ timeout: 5000 });
-                  buttonClicked = true;
-                  this._logger.info(`Success clicked using "${text}" action...`, {
-                    joinRequestAttempt,
-                    maxJoinRequestAttempts
-                  });
-                  break;
-                }
-              } catch(err) {
-                this._logger.warn(`Unable to click using "${text}" action...`);
               }
-            }
 
-            // Throws to initiate retries
-            if (!buttonClicked) {
-              throw new Error('Unable to complete the join action...');
+              // Throws to initiate retries
+              if (!buttonClicked) {
+                throw new Error('Unable to complete the join action...');
+              }
+            },
+            this._logger,
+            3,
+            15000,
+            async () => {
+              await uploadDebugImage(await this.page.screenshot({ type: 'png', fullPage: true }), 'ask-to-join-button-click', userId, this._logger, botId);
             }
-          },
-          this._logger,
-          3,
-          15000,
-          async () => {
-            await uploadDebugImage(await this.page.screenshot({ type: 'png', fullPage: true }), 'ask-to-join-button-click', userId, this._logger, botId);
-          }
-        );
+          );
+        }
 
         await clickContinueWithoutDevicesIfPresent();
 
@@ -492,7 +491,7 @@ export class GoogleMeetBot extends MeetBotBase {
             }
 
             try {
-              callButtonElement = await this.page.locator('button[aria-label="Leave call"], button[aria-label="Anruf verlassen"]').first().isVisible({ timeout: 500 }).catch(() => false);
+              callButtonElement = await this.page.locator('button[aria-label="Leave call"], button[aria-label="Anruf verlassen"], button[aria-label="Покинуть видеовстречу"], button[aria-label*="Покинуть"]').first().isVisible({ timeout: 500 }).catch(() => false);
             } catch(e) {
               this._logger.error(
                 'wait error', { error: e }
