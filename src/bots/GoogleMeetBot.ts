@@ -111,7 +111,47 @@ export class GoogleMeetBot extends MeetBotBase {
       return false;
     };
 
+    // Meet anonymous join is now two-step: "Continue as guest" → name + Join now/Ask to join.
+    const clickContinueAsGuestIfPresent = async (timeout = 8000) => {
+      const continueAsGuestButton = this.page
+        .locator('button')
+        .filter({
+          hasText: /Continue as guest|Als Gast fortfahren|Continuar como invitado|Continuer en tant qu['’]invité/i,
+        })
+        .first();
+
+      const hasContinueAsGuest = await continueAsGuestButton.isVisible({ timeout }).catch(() => false);
+      if (hasContinueAsGuest) {
+        this._logger.info('Clicking Continue as guest button...');
+        await continueAsGuestButton.click();
+        // Give Meet a moment to swap the pre-join panel to the name field.
+        await this.page.waitForTimeout(1500);
+        return true;
+      }
+
+      // aria-label fallback (Meet sometimes puts the label only there)
+      const byAria = this.page.locator('button[aria-label="Continue as guest"]').first();
+      if (await byAria.isVisible({ timeout: 1000 }).catch(() => false)) {
+        this._logger.info('Clicking Continue as guest button (aria-label)...');
+        await byAria.click();
+        await this.page.waitForTimeout(1500);
+        return true;
+      }
+
+      return false;
+    };
+
+    const dismissDeviceMissingDialogIfPresent = async () => {
+      const closeDialog = this.page.locator('button[aria-label="Close"]').first();
+      if (await closeDialog.isVisible({ timeout: 1500 }).catch(() => false)) {
+        await closeDialog.click({ timeout: 3000 }).catch(() => undefined);
+      }
+    };
+
     const waitForPreJoinReady = async () => {
+      await clickContinueWithoutDevicesIfPresent();
+      await dismissDeviceMissingDialogIfPresent();
+      await clickContinueAsGuestIfPresent();
       await clickContinueWithoutDevicesIfPresent();
       await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 15000 });
     };
@@ -195,6 +235,8 @@ export class GoogleMeetBot extends MeetBotBase {
           joinRequestAttempt,
           maxJoinRequestAttempts
         });
+        await dismissDeviceMissingDialogIfPresent();
+        await clickContinueAsGuestIfPresent();
         await retryActionWithWait(
           'Waiting for the input field',
           async () => await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 }),
@@ -217,9 +259,11 @@ export class GoogleMeetBot extends MeetBotBase {
               'Ask to join',
               'Join now',
               'Join anyway',
+              'Continue as guest',
               'Teilnahme erbitten',
               'Jetzt teilnehmen',
               'Trotzdem teilnehmen',
+              'Als Gast fortfahren',
             ];
 
             let buttonClicked = false;
