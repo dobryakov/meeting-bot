@@ -148,11 +148,60 @@ export class GoogleMeetBot extends MeetBotBase {
       }
     };
 
+    const joinButtonTexts = [
+      'Ask to join',
+      'Join now',
+      'Join anyway',
+      'Присоединиться',
+      'Ask to join',
+      'Teilnahme erbitten',
+      'Jetzt teilnehmen',
+      'Trotzdem teilnehmen',
+      'Als Gast fortfahren',
+      'Continue as guest',
+    ];
+
+    const clickJoinButtonIfPresent = async () => {
+      for (const text of joinButtonTexts) {
+        const clickedByDomText = await this.page.evaluate((buttonText) => {
+          const buttons = Array.from(document.querySelectorAll('button'));
+          const button = buttons.find((element) => {
+            const rect = element.getBoundingClientRect();
+            const visible = rect.width > 0 && rect.height > 0;
+            const aria = (element.getAttribute('aria-label') || '').toLowerCase();
+            const label = (element.innerText || '').toLowerCase();
+            const needle = buttonText.toLowerCase();
+            return visible &&
+              !element.disabled &&
+              (label.includes(needle) || aria.includes(needle));
+          });
+          if (!button) {
+            return false;
+          }
+          button.click();
+          return true;
+        }, text);
+        if (clickedByDomText) {
+          this._logger.info(`Success clicked using "${text}" action...`);
+          return true;
+        }
+      }
+      return false;
+    };
+
     const waitForPreJoinReady = async () => {
       await clickContinueWithoutDevicesIfPresent();
       await dismissDeviceMissingDialogIfPresent();
       await clickContinueAsGuestIfPresent();
       await clickContinueWithoutDevicesIfPresent();
+      // Signed-in accounts often have no name field — Join button is enough.
+      const nameVisible = await this.page.locator(nameInputSelector).first().isVisible({ timeout: 3000 }).catch(() => false);
+      if (!nameVisible) {
+        const joined = await clickJoinButtonIfPresent();
+        if (joined) {
+          return;
+        }
+      }
       await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 15000 });
     };
 
@@ -237,19 +286,42 @@ export class GoogleMeetBot extends MeetBotBase {
         });
         await dismissDeviceMissingDialogIfPresent();
         await clickContinueAsGuestIfPresent();
-        await retryActionWithWait(
-          'Waiting for the input field',
-          async () => await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 }),
-          this._logger,
-          3,
-          15000,
-          async () => {
-            await uploadDebugImage(await this.page.screenshot({ type: 'png', fullPage: true }), 'text-input-field-wait', userId, this._logger, botId);
+        const nameReady = await this.page.locator(nameInputSelector).first().isVisible({ timeout: 5000 }).catch(() => false);
+        if (!nameReady) {
+          this._logger.info('Name field missing — likely signed-in Google profile, clicking Join...');
+          const clicked = await clickJoinButtonIfPresent();
+          if (!clicked) {
+            await retryActionWithWait(
+              'Waiting for the input field',
+              async () => await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 }),
+              this._logger,
+              3,
+              15000,
+              async () => {
+                await uploadDebugImage(await this.page.screenshot({ type: 'png', fullPage: true }), 'text-input-field-wait', userId, this._logger, botId);
+              }
+            );
+            this._logger.info('Filling the input field with the name...');
+            await this.page.locator(nameInputSelector).first().fill(displayName);
+          } else {
+            // Signed-in join clicked; skip name+join retry block below by jumping via flag
+            joinedMeeting = true;
+            break;
           }
-        );
-
-        this._logger.info('Filling the input field with the name...');
-        await this.page.locator(nameInputSelector).first().fill(displayName);
+        } else {
+          await retryActionWithWait(
+            'Waiting for the input field',
+            async () => await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 }),
+            this._logger,
+            3,
+            15000,
+            async () => {
+              await uploadDebugImage(await this.page.screenshot({ type: 'png', fullPage: true }), 'text-input-field-wait', userId, this._logger, botId);
+            }
+          );
+          this._logger.info('Filling the input field with the name...');
+          await this.page.locator(nameInputSelector).first().fill(displayName);
+        }
         
         await retryActionWithWait(
           'Clicking the "Ask to join" button',
@@ -259,6 +331,7 @@ export class GoogleMeetBot extends MeetBotBase {
               'Ask to join',
               'Join now',
               'Join anyway',
+              'Присоединиться',
               'Continue as guest',
               'Teilnahme erbitten',
               'Jetzt teilnehmen',
@@ -275,9 +348,12 @@ export class GoogleMeetBot extends MeetBotBase {
                   const button = buttons.find((element) => {
                     const rect = element.getBoundingClientRect();
                     const visible = rect.width > 0 && rect.height > 0;
+                    const aria = (element.getAttribute('aria-label') || '').toLowerCase();
+                    const label = (element.innerText || '').toLowerCase();
+                    const needle = buttonText.toLowerCase();
                     return visible &&
                       !element.disabled &&
-                      (element.innerText || '').toLowerCase().includes(buttonText.toLowerCase());
+                      (label.includes(needle) || aria.includes(needle));
                   });
 
                   if (!button) {
