@@ -189,18 +189,31 @@ export class GoogleMeetBot extends MeetBotBase {
       return false;
     };
 
+    const isAlreadyInMeeting = async () => {
+      return await this.page.locator(
+        'button[aria-label="Leave call"], button[aria-label="Anruf verlassen"], button[aria-label="Покинуть видеовстречу"], button[aria-label*="Покинуть"]'
+      ).first().isVisible({ timeout: 1500 }).catch(() => false);
+    };
+
     const waitForPreJoinReady = async () => {
       await clickContinueWithoutDevicesIfPresent();
       await dismissDeviceMissingDialogIfPresent();
       await clickContinueAsGuestIfPresent();
       await clickContinueWithoutDevicesIfPresent();
-      // Signed-in accounts often have no name field — Join button is enough.
+      // Do not Join here — main loop owns Join once, then lobby wait.
+      if (await isAlreadyInMeeting()) {
+        return;
+      }
       const nameVisible = await this.page.locator(nameInputSelector).first().isVisible({ timeout: 3000 }).catch(() => false);
-      if (!nameVisible) {
-        const joined = await clickJoinButtonIfPresent();
-        if (joined) {
-          return;
-        }
+      if (nameVisible) {
+        return;
+      }
+      // Signed-in pre-join: Join button instead of name field is OK.
+      const joinVisible = await this.page.locator('button').filter({
+        hasText: /Ask to join|Join now|Присоединиться/i,
+      }).first().isVisible({ timeout: 3000 }).catch(() => false);
+      if (joinVisible) {
+        return;
       }
       await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 15000 });
     };
@@ -286,11 +299,18 @@ export class GoogleMeetBot extends MeetBotBase {
         });
         await dismissDeviceMissingDialogIfPresent();
         await clickContinueAsGuestIfPresent();
-        const nameReady = await this.page.locator(nameInputSelector).first().isVisible({ timeout: 5000 }).catch(() => false);
-        let signedInJoinClicked = false;
-        if (!nameReady) {
+        let signedInJoinClicked = await isAlreadyInMeeting();
+        if (signedInJoinClicked) {
+          this._logger.info('Already in the Meet call — skipping pre-join name/Join...');
+        }
+        const nameReady = !signedInJoinClicked && await this.page.locator(nameInputSelector).first().isVisible({ timeout: 5000 }).catch(() => false);
+        if (!signedInJoinClicked && !nameReady) {
           this._logger.info('Name field missing — likely signed-in Google profile, clicking Join...');
           signedInJoinClicked = await clickJoinButtonIfPresent();
+          if (!signedInJoinClicked) {
+            // Maybe Join already happened / in-call UI
+            signedInJoinClicked = await isAlreadyInMeeting();
+          }
           if (!signedInJoinClicked) {
             await retryActionWithWait(
               'Waiting for the input field',
@@ -305,7 +325,7 @@ export class GoogleMeetBot extends MeetBotBase {
             this._logger.info('Filling the input field with the name...');
             await this.page.locator(nameInputSelector).first().fill(displayName);
           }
-        } else {
+        } else if (!signedInJoinClicked) {
           await retryActionWithWait(
             'Waiting for the input field',
             async () => await this.page.locator(nameInputSelector).first().waitFor({ state: 'visible', timeout: 10000 }),
